@@ -12,24 +12,45 @@ st.set_page_config(
     layout="wide",
 )
 
-ARTIFACTS_DIR = "artifacts"
-PLOTS_DIR = "plots"
+
+def resolve_file(filename, preferred_folder):
+    folder_path = os.path.join(preferred_folder, filename)
+    if os.path.exists(folder_path):
+        return folder_path
+    if os.path.exists(filename):
+        return filename
+    return folder_path
 
 
 @st.cache_resource
 def load_assets():
-    with open(os.path.join(ARTIFACTS_DIR, "meta.json"), "r", encoding="utf-8") as f:
+    meta_path = resolve_file("meta.json", "artifacts")
+    prep_path = resolve_file("preprocessor.joblib", "artifacts")
+    enc_path = resolve_file("target_encoder.joblib", "artifacts")
+
+    with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
 
-    preprocessor = joblib.load(os.path.join(ARTIFACTS_DIR, "preprocessor.joblib"))
-    target_encoder = joblib.load(os.path.join(ARTIFACTS_DIR, "target_encoder.joblib"))
+    preprocessor = joblib.load(prep_path)
+    target_encoder = joblib.load(enc_path)
 
-    models = {
-        "1D CNN (balanced)": load_model(os.path.join(ARTIFACTS_DIR, "cnn_model.keras")),
-        "Gaussian NB": joblib.load(os.path.join(ARTIFACTS_DIR, "gnb_model.joblib")),
-        "KNN (k=15, weighted)": joblib.load(os.path.join(ARTIFACTS_DIR, "knn_model.joblib")),
-        "Minimum Distance": joblib.load(os.path.join(ARTIFACTS_DIR, "mindist_model.joblib")),
-    }
+    models = {}
+    cnn_path = resolve_file("cnn_model.keras", "artifacts")
+    if os.path.exists(cnn_path):
+        models["1D CNN (balanced)"] = load_model(cnn_path)
+
+    gnb_path = resolve_file("gnb_model.joblib", "artifacts")
+    if os.path.exists(gnb_path):
+        models["Gaussian NB"] = joblib.load(gnb_path)
+
+    knn_path = resolve_file("knn_model.joblib", "artifacts")
+    if os.path.exists(knn_path):
+        models["KNN (k=15, weighted)"] = joblib.load(knn_path)
+
+    mindist_path = resolve_file("mindist_model.joblib", "artifacts")
+    if os.path.exists(mindist_path):
+        models["Minimum Distance"] = joblib.load(mindist_path)
+
     return meta, preprocessor, target_encoder, models
 
 
@@ -76,7 +97,11 @@ def main():
     try:
         meta, preprocessor, target_encoder, models = load_assets()
     except Exception as e:
-        st.error(f"Artifacts load nahi ho sake. Check karein ke 'artifacts/' folder maujood hai: {e}")
+        st.error(f"Artifacts load nahi ho sake: {e}")
+        st.stop()
+
+    if not models:
+        st.error("Koi trained model file (.keras ya .joblib) nahi mili.")
         st.stop()
 
     feature_cols = meta["feature_cols"]
@@ -93,7 +118,7 @@ def main():
 
     tab_pred, tab_compare, tab_eval = st.tabs([
         "🎯 Career Prediction",
-        "⚖️ All 4 Models Comparison",
+        "⚖️ Models Comparison",
         "📊 Training Graphs & Matrices",
     ])
 
@@ -182,7 +207,7 @@ def main():
         st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
 
     with tab_eval:
-        acc_plot = os.path.join(PLOTS_DIR, "accuracy_and_f1.png")
+        acc_plot = resolve_file("accuracy_and_f1.png", "plots")
         if os.path.exists(acc_plot):
             st.image(acc_plot, caption="Accuracy vs Macro F1 & 1D CNN Epoch Curve", use_container_width=True)
 
@@ -193,7 +218,7 @@ def main():
             ("Minimum Distance", "cm_minimum_distance.png"),
         ]
         for title, fname in cm_files:
-            fpath = os.path.join(PLOTS_DIR, fname)
+            fpath = resolve_file(fname, "plots")
             if os.path.exists(fpath):
                 st.image(fpath, caption=f"Confusion Matrix — {title}", use_container_width=True)
 
