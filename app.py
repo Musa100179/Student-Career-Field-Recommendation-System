@@ -4,8 +4,6 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sklearn.compose import ColumnTransformer
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
 
 try:
     from tensorflow.keras.models import load_model
@@ -30,71 +28,57 @@ def resolve_file(filename, preferred_folder):
     return folder_path
 
 
-def normalize_input_df(df, meta):
-    out = df.copy()
-    num_cols = set(meta.get("numeric_cols", []))
-    cat_cols = set(meta.get("categorical_cols", []))
+class JsonPreprocessor:
+    """Version-independent preprocessor built from Kaggle training mean, scale & categories."""
 
-    for col in out.columns:
-        if col in num_cols:
-            out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).astype(np.float32)
-        elif col in cat_cols:
-            out[col] = out[col].fillna("Unknown").astype(str)
-        else:
-            out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).astype(np.float32)
-    return out
+    def __init__(self, prep_data):
+        self.numeric_cols = list(prep_data.get("numeric_cols", []))
+        self.categorical_cols = list(prep_data.get("categorical_cols", []))
+        self.feature_cols = list(prep_data.get("feature_cols", self.numeric_cols + self.categorical_cols))
 
+        mean_arr = np.asarray(prep_data.get("mean", []), dtype=np.float32)
+        scale_arr = np.asarray(prep_data.get("scale", []), dtype=np.float32)
+        scale_arr = np.where(np.abs(scale_arr) < 1e-8, 1.0, scale_arr)
 
-def build_fallback_preprocessor(meta):
-    num_cols = list(meta.get("numeric_cols", []))
-    cat_cols = list(meta.get("categorical_cols", []))
-    feature_cols = list(meta.get("feature_cols", num_cols + cat_cols))
+        self.mean = mean_arr
+        self.scale = scale_arr
+        self.categories = [list(map(str, cats)) for cats in prep_data.get("categories", [])]
+        self.cat_options_map = {
+            col: cats for col, cats in zip(self.categorical_cols, self.categories)
+        }
 
-    transformers = []
-    if num_cols:
-        transformers.append(("num", StandardScaler(), num_cols))
-    if cat_cols:
-        transformers.append(
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat_cols)
-        )
+    def transform(self, df):
+        parts = []
 
-    prep = ColumnTransformer(transformers=transformers, remainder="drop")
-
-    # Provide representative category values so OneHotEncoder matches expected feature count
-    cat_samples = {
-        "Academic_Performance": ["Poor", "Average", "Good", "Excellent"],
-        "University_Year": ["Freshman", "Sophomore", "Junior", "Senior"],
-        "Major": [
-            "Computer Science",
-            "Information Technology",
-            "Software Engineering",
-            "Data Science",
-            "Artificial Intelligence",
-            "Electronics",
-            "Electrical Engineering",
-            "Computer Engineering",
-        ],
-        "English_Proficiency": ["Basic", "Intermediate", "Advanced"],
-        "Gender": ["Male", "Female", "Other"],
-        "GitHub_Profile": ["Yes", "No", "0", "1"],
-        "LinkedIn_Profile": ["Yes", "No", "0", "1"],
-    }
-
-    max_len = max([len(v) for v in cat_samples.values()] + [1])
-    rows = []
-    for i in range(max_len):
-        r = {}
-        for col in feature_cols:
-            if col in num_cols:
-                r[col] = 0.0
+        if self.numeric_cols:
+            num_vals = []
+            for col in self.numeric_cols:
+                val = df[col].iloc[0] if col in df.columns else 0.0
+                fval = float(pd.to_numeric(pd.Series([val]), errors="coerce").fillna(0.0).iloc[0])
+                num_vals.append(fval)
+            num_arr = np.asarray(num_vals, dtype=np.float32)
+            if len(self.mean) == len(num_arr) and len(self.scale) == len(num_arr):
+                num_scaled = (num_arr - self.mean) / self.scale
             else:
-                opts = cat_samples.get(col, ["Unknown"])
-                r[col] = opts[i % len(opts)]
-        rows.append(r)
+                num_scaled = num_arr
+            parts.append(num_scaled.reshape(1, -1))
 
-    df_fit = normalize_input_df(pd.DataFrame(rows)[feature_cols], meta)
-    prep.fit(df_fit)
-    return prep
+        if self.categorical_cols:
+            cat_blocks = []
+            for col in self.categorical_cols:
+                cats = self.cat_options_map.get(col, [])
+                val = str(df[col].iloc[0]) if col in df.columns else ""
+                if cats:
+                    one_hot = np.zeros(len(cats), dtype=np.float32)
+                    if val in cats:
+                        one_hot[cats.index(val)] = 1.0
+                    cat_blocks.append(one_hot)
+            if cat_blocks:
+                parts.append(np.hstack(cat_blocks).reshape(1, -1))
+
+        if not parts:
+            return np.zeros((1, 1), dtype=np.float32)
+        return np.hstack(parts).astype(np.float32)
 
 
 def align_features(X_proc, clf):
@@ -113,19 +97,21 @@ def align_features(X_proc, clf):
 @st.cache_resource
 def load_assets():
     meta_path = resolve_file("meta.json", "artifacts")
-    prep_path = resolve_file("preprocessor.joblib", "artifacts")
+    prep_json_path = resolve_file("preprocessor_params.json", "artifacts")
     enc_path = resolve_file("target_encoder.joblib", "artifacts")
 
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
 
-    used_fallback_prep = False
-    try:
-        preprocessor = joblib.load(prep_path)
-    except Exception:
-        preprocessor = build_fallback_preprocessor(meta)
-        used_fallback_prep = True
+    if not os.path.exists(prep_json_path):
+        raise FileNotFoundError(
+            "preprocessor_params.json nahi mili. Kaggle se download kar ke GitHub repo mein upload karein."
+        )
 
+    with open(prep_json_path, "r", encoding="utf-8") as f:
+        prep_data = json.load(f)
+
+    preprocessor = JsonPreprocessor(prep_data)
     target_encoder = joblib.load(enc_path)
 
     models = {}
@@ -148,27 +134,18 @@ def load_assets():
             except Exception:
                 pass
 
-    return meta, preprocessor, target_encoder, models, used_fallback_prep
+    return meta, preprocessor, target_encoder, models
 
 
 def get_cat_options(preprocessor, col_name, fallback):
-    try:
-        if hasattr(preprocessor, "named_transformers_") and "cat" in preprocessor.named_transformers_:
-            cat_transformer = preprocessor.named_transformers_["cat"]
-            cat_cols = list(preprocessor.transformers_[1][2])
-            if col_name in cat_cols and hasattr(cat_transformer, "categories_"):
-                idx = cat_cols.index(col_name)
-                cats = [str(c) for c in cat_transformer.categories_[idx]]
-                if cats:
-                    return cats
-    except Exception:
-        pass
+    opts = preprocessor.cat_options_map.get(col_name)
+    if opts:
+        return opts
     return [str(x) for x in fallback]
 
 
-def predict_single_model(input_df, model_name, preprocessor, target_encoder, models, meta):
-    clean_df = normalize_input_df(input_df, meta)
-    X_proc = np.asarray(preprocessor.transform(clean_df), dtype=np.float32)
+def predict_single_model(input_df, model_name, preprocessor, target_encoder, models):
+    X_proc = np.asarray(preprocessor.transform(input_df), dtype=np.float32)
     classes = target_encoder.classes_
     clf = models[model_name]
 
@@ -210,15 +187,10 @@ def main():
     st.caption("1D CNN (Balanced), Gaussian Naive Bayes, KNN, and Minimum Distance")
 
     try:
-        meta, preprocessor, target_encoder, models, used_fallback_prep = load_assets()
+        meta, preprocessor, target_encoder, models = load_assets()
     except Exception as e:
         st.error(f"Artifacts load nahi ho sake: {e}")
         st.stop()
-
-    if used_fallback_prep:
-        st.warning(
-            "scikit-learn version difference ki wajah se preprocessor fallback mode mein chal raha hai."
-        )
 
     if not models:
         st.error("Koi trained model file load nahi ho saki.")
@@ -303,7 +275,7 @@ def main():
 
         if st.button("🚀 Predict Career Field", type="primary"):
             top_role, top_conf, df_probs = predict_single_model(
-                input_df, selected_model, preprocessor, target_encoder, models, meta
+                input_df, selected_model, preprocessor, target_encoder, models
             )
             m1, m2, m3 = st.columns(3)
             m1.metric("Recommended Career_Field", top_role)
@@ -316,7 +288,7 @@ def main():
     with tab_compare:
         comp_rows = []
         for m_name in models.keys():
-            role, conf, _ = predict_single_model(input_df, m_name, preprocessor, target_encoder, models, meta)
+            role, conf, _ = predict_single_model(input_df, m_name, preprocessor, target_encoder, models)
             comp_rows.append({
                 "Model": m_name,
                 "Predicted Career_Field": role,
