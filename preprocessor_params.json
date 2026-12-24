@@ -1,0 +1,134 @@
+{
+  "numeric_cols": [
+    "Age",
+    "Attendance_Percentage",
+    "Study_Hours_Per_Week",
+    "CGPA",
+    "Programming_Skill",
+    "Projects_Completed",
+    "Certifications",
+    "Hackathons",
+    "Internships",
+    "Resume_Score",
+    "Communication_Skills",
+    "Teamwork",
+    "Problem_Solving",
+    "Interview_Score",
+    "Employability_Score"
+  ],
+  "categorical_cols": [
+    "Gender",
+    "University_Year",
+    "Major",
+    "Academic_Performance",
+    "GitHub_Profile",
+    "Leadership_Experience",
+    "LinkedIn_Profile",
+    "English_Proficiency"
+  ],
+  "feature_cols": [
+    "Age",
+    "Gender",
+    "University_Year",
+    "Major",
+    "Attendance_Percentage",
+    "Study_Hours_Per_Week",
+    "CGPA",
+    "Academic_Performance",
+    "Programming_Skill",
+    "Projects_Completed",
+    "Certifications",
+    "Hackathons",
+    "GitHub_Profile",
+    "Internships",
+    "Leadership_Experience",
+    "LinkedIn_Profile",
+    "Resume_Score",
+    "Communication_Skills",
+    "Teamwork",
+    "Problem_Solving",
+    "English_Proficiency",
+    "Interview_Score",
+    "Employability_Score"
+  ],
+  "mean": [
+    21.26815,
+    81.419525,
+    21.55015,
+    3.10674275,
+    7.13345,
+    8.60675,
+    1.7179,
+    3.0912,
+    4.045475,
+    96.010975,
+    8.42995,
+    6.996825,
+    7.173775,
+    77.438325,
+    213.88257124999998
+  ],
+  "scale": [
+    2.042889027211219,
+    9.717248775984642,
+    6.987562878250184,
+    0.2906675297009239,
+    1.5115194664641274,
+    2.5059937026058146,
+    1.3687291879696288,
+    1.6577794063143623,
+    1.0099044629939011,
+    7.373649337293916,
+    1.3930157922651127,
+    1.6082956567046371,
+    1.6777893936293078,
+    12.625214698941756,
+    26.93466056359674
+  ],
+  "categories": [
+    [
+      "Female",
+      "Male",
+      "Other"
+    ],
+    [
+      "Freshman",
+      "Junior",
+      "Senior",
+      "Sophomore"
+    ],
+    [
+      "Artificial Intelligence",
+      "Business Analytics",
+      "Computer Science",
+      "Cybersecurity",
+      "Data Science",
+      "Electrical Engineering",
+      "Information Technology",
+      "Software Engineering"
+    ],
+    [
+      "Average",
+      "Excellent",
+      "Good",
+      "Poor"
+    ],
+    [
+      "No",
+      "Yes"
+    ],
+    [
+      "No",
+      "Yes"
+    ],
+    [
+      "No",
+      "Yes"
+    ],
+    [
+      "Advanced",
+      "Basic",
+      "Intermediate"
+    ]
+  ]
+}
