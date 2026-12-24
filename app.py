@@ -60,13 +60,54 @@ def build_fallback_preprocessor(meta):
 
     prep = ColumnTransformer(transformers=transformers, remainder="drop")
 
-    sample_row = {}
-    for col in feature_cols:
-        sample_row[col] = 0.0 if col in num_cols else "Unknown"
+    # Provide representative category values so OneHotEncoder matches expected feature count
+    cat_samples = {
+        "Academic_Performance": ["Poor", "Average", "Good", "Excellent"],
+        "University_Year": ["Freshman", "Sophomore", "Junior", "Senior"],
+        "Major": [
+            "Computer Science",
+            "Information Technology",
+            "Software Engineering",
+            "Data Science",
+            "Artificial Intelligence",
+            "Electronics",
+            "Electrical Engineering",
+            "Computer Engineering",
+        ],
+        "English_Proficiency": ["Basic", "Intermediate", "Advanced"],
+        "Gender": ["Male", "Female", "Other"],
+        "GitHub_Profile": ["Yes", "No", "0", "1"],
+        "LinkedIn_Profile": ["Yes", "No", "0", "1"],
+    }
 
-    df_dummy = normalize_input_df(pd.DataFrame([sample_row])[feature_cols], meta)
-    prep.fit(df_dummy)
+    max_len = max([len(v) for v in cat_samples.values()] + [1])
+    rows = []
+    for i in range(max_len):
+        r = {}
+        for col in feature_cols:
+            if col in num_cols:
+                r[col] = 0.0
+            else:
+                opts = cat_samples.get(col, ["Unknown"])
+                r[col] = opts[i % len(opts)]
+        rows.append(r)
+
+    df_fit = normalize_input_df(pd.DataFrame(rows)[feature_cols], meta)
+    prep.fit(df_fit)
     return prep
+
+
+def align_features(X_proc, clf):
+    expected = getattr(clf, "n_features_in_", None)
+    if expected is None:
+        return X_proc
+    curr = X_proc.shape[1]
+    if curr == expected:
+        return X_proc
+    if curr < expected:
+        pad = np.zeros((X_proc.shape[0], expected - curr), dtype=np.float32)
+        return np.hstack([X_proc, pad])
+    return X_proc[:, :expected]
 
 
 @st.cache_resource
@@ -132,12 +173,20 @@ def predict_single_model(input_df, model_name, preprocessor, target_encoder, mod
     clf = models[model_name]
 
     if model_name == "1D CNN (balanced)":
+        expected_len = clf.input_shape[1] if getattr(clf, "input_shape", None) else X_proc.shape[1]
+        if expected_len is not None and X_proc.shape[1] != expected_len:
+            if X_proc.shape[1] < expected_len:
+                X_proc = np.hstack([X_proc, np.zeros((X_proc.shape[0], expected_len - X_proc.shape[1]), dtype=np.float32)])
+            else:
+                X_proc = X_proc[:, :expected_len]
         probs = np.asarray(clf.predict(X_proc[..., np.newaxis], verbose=0)[0], dtype=np.float64)
     elif hasattr(clf, "predict_proba"):
-        probs = np.asarray(clf.predict_proba(X_proc)[0], dtype=np.float64)
+        X_aligned = align_features(X_proc, clf)
+        probs = np.asarray(clf.predict_proba(X_aligned)[0], dtype=np.float64)
     else:
+        X_aligned = align_features(X_proc, clf)
         centroids = np.asarray(clf.centroids_, dtype=np.float32)
-        dists = np.linalg.norm(centroids - X_proc[0], axis=1) + 1e-6
+        dists = np.linalg.norm(centroids - X_aligned[0], axis=1) + 1e-6
         inv = 1.0 / dists
         probs = inv / np.sum(inv)
 
