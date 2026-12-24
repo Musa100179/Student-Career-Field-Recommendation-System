@@ -1,1 +1,9 @@
-
+```text
+streamlit
+numpy
+pandas
+scikit-learn
+joblib
+matplotlib
+seaborn
+tensorflow
