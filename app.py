@@ -30,9 +30,25 @@ def resolve_file(filename, preferred_folder):
     return folder_path
 
 
+def normalize_input_df(df, meta):
+    out = df.copy()
+    num_cols = set(meta.get("numeric_cols", []))
+    cat_cols = set(meta.get("categorical_cols", []))
+
+    for col in out.columns:
+        if col in num_cols:
+            out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).astype(np.float32)
+        elif col in cat_cols:
+            out[col] = out[col].fillna("Unknown").astype(str)
+        else:
+            out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).astype(np.float32)
+    return out
+
+
 def build_fallback_preprocessor(meta):
-    num_cols = meta.get("numeric_cols", [])
-    cat_cols = meta.get("categorical_cols", [])
+    num_cols = list(meta.get("numeric_cols", []))
+    cat_cols = list(meta.get("categorical_cols", []))
+    feature_cols = list(meta.get("feature_cols", num_cols + cat_cols))
 
     transformers = []
     if num_cols:
@@ -42,14 +58,13 @@ def build_fallback_preprocessor(meta):
             ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat_cols)
         )
 
-    prep = ColumnTransformer(transformers=transformers)
+    prep = ColumnTransformer(transformers=transformers, remainder="drop")
 
-    # Fit on a dummy single row matching meta columns so transform() works cleanly
     sample_row = {}
-    for col in meta.get("feature_cols", []):
+    for col in feature_cols:
         sample_row[col] = 0.0 if col in num_cols else "Unknown"
 
-    df_dummy = pd.DataFrame([sample_row])[meta.get("feature_cols", list(sample_row.keys()))]
+    df_dummy = normalize_input_df(pd.DataFrame([sample_row])[feature_cols], meta)
     prep.fit(df_dummy)
     return prep
 
@@ -99,29 +114,38 @@ def get_cat_options(preprocessor, col_name, fallback):
     try:
         if hasattr(preprocessor, "named_transformers_") and "cat" in preprocessor.named_transformers_:
             cat_transformer = preprocessor.named_transformers_["cat"]
-            cat_cols = preprocessor.transformers_[1][2]
+            cat_cols = list(preprocessor.transformers_[1][2])
             if col_name in cat_cols and hasattr(cat_transformer, "categories_"):
-                idx = list(cat_cols).index(col_name)
-                return list(cat_transformer.categories_[idx])
+                idx = cat_cols.index(col_name)
+                cats = [str(c) for c in cat_transformer.categories_[idx]]
+                if cats:
+                    return cats
     except Exception:
         pass
-    return fallback
+    return [str(x) for x in fallback]
 
 
-def predict_single_model(input_df, model_name, preprocessor, target_encoder, models):
-    X_proc = preprocessor.transform(input_df).astype(np.float32)
+def predict_single_model(input_df, model_name, preprocessor, target_encoder, models, meta):
+    clean_df = normalize_input_df(input_df, meta)
+    X_proc = np.asarray(preprocessor.transform(clean_df), dtype=np.float32)
     classes = target_encoder.classes_
     clf = models[model_name]
 
     if model_name == "1D CNN (balanced)":
-        probs = clf.predict(X_proc[..., np.newaxis], verbose=0)[0]
+        probs = np.asarray(clf.predict(X_proc[..., np.newaxis], verbose=0)[0], dtype=np.float64)
     elif hasattr(clf, "predict_proba"):
-        probs = clf.predict_proba(X_proc)[0]
+        probs = np.asarray(clf.predict_proba(X_proc)[0], dtype=np.float64)
     else:
-        centroids = clf.centroids_
+        centroids = np.asarray(clf.centroids_, dtype=np.float32)
         dists = np.linalg.norm(centroids - X_proc[0], axis=1) + 1e-6
         inv = 1.0 / dists
         probs = inv / np.sum(inv)
+
+    probs = np.nan_to_num(probs, nan=0.0)
+    if np.sum(probs) <= 0:
+        probs = np.ones(len(classes), dtype=np.float64) / len(classes)
+    else:
+        probs = probs / np.sum(probs)
 
     top_idx = int(np.argmax(probs))
     df_probs = pd.DataFrame({
@@ -144,8 +168,7 @@ def main():
 
     if used_fallback_prep:
         st.warning(
-            "scikit-learn version difference ki wajah se saved preprocessor fallback mode mein chal raha hai. "
-            "Exact training scaling ke liye Kaggle se naya preprocessor.joblib export karke replace kar sakte hain."
+            "scikit-learn version difference ki wajah se preprocessor fallback mode mein chal raha hai."
         )
 
     if not models:
@@ -199,7 +222,7 @@ def main():
             user_data["Hackathons"] = st.number_input("Hackathons", 0, 30, 0)
             user_data["GitHub_Profile"] = st.selectbox(
                 "GitHub Profile",
-                get_cat_options(preprocessor, "GitHub_Profile", ["Yes", "No", 0, 1]),
+                get_cat_options(preprocessor, "GitHub_Profile", ["Yes", "No"]),
             )
 
         with c3:
@@ -213,7 +236,7 @@ def main():
             )
             user_data["LinkedIn_Profile"] = st.selectbox(
                 "LinkedIn Profile",
-                get_cat_options(preprocessor, "LinkedIn_Profile", ["Yes", "No", 0, 1]),
+                get_cat_options(preprocessor, "LinkedIn_Profile", ["Yes", "No"]),
             )
 
         extra_defaults = {
@@ -231,7 +254,7 @@ def main():
 
         if st.button("🚀 Predict Career Field", type="primary"):
             top_role, top_conf, df_probs = predict_single_model(
-                input_df, selected_model, preprocessor, target_encoder, models
+                input_df, selected_model, preprocessor, target_encoder, models, meta
             )
             m1, m2, m3 = st.columns(3)
             m1.metric("Recommended Career_Field", top_role)
@@ -244,7 +267,7 @@ def main():
     with tab_compare:
         comp_rows = []
         for m_name in models.keys():
-            role, conf, _ = predict_single_model(input_df, m_name, preprocessor, target_encoder, models)
+            role, conf, _ = predict_single_model(input_df, m_name, preprocessor, target_encoder, models, meta)
             comp_rows.append({
                 "Model": m_name,
                 "Predicted Career_Field": role,
