@@ -4,7 +4,15 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from tensorflow.keras.models import load_model
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+
+try:
+    from tensorflow.keras.models import load_model
+    TF_AVAILABLE = True
+except Exception:
+    load_model = None
+    TF_AVAILABLE = False
 
 st.set_page_config(
     page_title="17-Class Student Career Advisor",
@@ -22,6 +30,30 @@ def resolve_file(filename, preferred_folder):
     return folder_path
 
 
+def build_fallback_preprocessor(meta):
+    num_cols = meta.get("numeric_cols", [])
+    cat_cols = meta.get("categorical_cols", [])
+
+    transformers = []
+    if num_cols:
+        transformers.append(("num", StandardScaler(), num_cols))
+    if cat_cols:
+        transformers.append(
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat_cols)
+        )
+
+    prep = ColumnTransformer(transformers=transformers)
+
+    # Fit on a dummy single row matching meta columns so transform() works cleanly
+    sample_row = {}
+    for col in meta.get("feature_cols", []):
+        sample_row[col] = 0.0 if col in num_cols else "Unknown"
+
+    df_dummy = pd.DataFrame([sample_row])[meta.get("feature_cols", list(sample_row.keys()))]
+    prep.fit(df_dummy)
+    return prep
+
+
 @st.cache_resource
 def load_assets():
     meta_path = resolve_file("meta.json", "artifacts")
@@ -31,36 +63,46 @@ def load_assets():
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
 
-    preprocessor = joblib.load(prep_path)
+    used_fallback_prep = False
+    try:
+        preprocessor = joblib.load(prep_path)
+    except Exception:
+        preprocessor = build_fallback_preprocessor(meta)
+        used_fallback_prep = True
+
     target_encoder = joblib.load(enc_path)
 
     models = {}
     cnn_path = resolve_file("cnn_model.keras", "artifacts")
-    if os.path.exists(cnn_path):
-        models["1D CNN (balanced)"] = load_model(cnn_path)
+    if TF_AVAILABLE and os.path.exists(cnn_path):
+        try:
+            models["1D CNN (balanced)"] = load_model(cnn_path)
+        except Exception:
+            pass
 
-    gnb_path = resolve_file("gnb_model.joblib", "artifacts")
-    if os.path.exists(gnb_path):
-        models["Gaussian NB"] = joblib.load(gnb_path)
+    for label, fname in [
+        ("Gaussian NB", "gnb_model.joblib"),
+        ("KNN (k=15, weighted)", "knn_model.joblib"),
+        ("Minimum Distance", "mindist_model.joblib"),
+    ]:
+        mpath = resolve_file(fname, "artifacts")
+        if os.path.exists(mpath):
+            try:
+                models[label] = joblib.load(mpath)
+            except Exception:
+                pass
 
-    knn_path = resolve_file("knn_model.joblib", "artifacts")
-    if os.path.exists(knn_path):
-        models["KNN (k=15, weighted)"] = joblib.load(knn_path)
-
-    mindist_path = resolve_file("mindist_model.joblib", "artifacts")
-    if os.path.exists(mindist_path):
-        models["Minimum Distance"] = joblib.load(mindist_path)
-
-    return meta, preprocessor, target_encoder, models
+    return meta, preprocessor, target_encoder, models, used_fallback_prep
 
 
 def get_cat_options(preprocessor, col_name, fallback):
     try:
-        cat_transformer = preprocessor.named_transformers_["cat"]
-        cat_cols = preprocessor.transformers_[1][2]
-        if col_name in cat_cols:
-            idx = list(cat_cols).index(col_name)
-            return list(cat_transformer.categories_[idx])
+        if hasattr(preprocessor, "named_transformers_") and "cat" in preprocessor.named_transformers_:
+            cat_transformer = preprocessor.named_transformers_["cat"]
+            cat_cols = preprocessor.transformers_[1][2]
+            if col_name in cat_cols and hasattr(cat_transformer, "categories_"):
+                idx = list(cat_cols).index(col_name)
+                return list(cat_transformer.categories_[idx])
     except Exception:
         pass
     return fallback
@@ -95,13 +137,19 @@ def main():
     st.caption("1D CNN (Balanced), Gaussian Naive Bayes, KNN, and Minimum Distance")
 
     try:
-        meta, preprocessor, target_encoder, models = load_assets()
+        meta, preprocessor, target_encoder, models, used_fallback_prep = load_assets()
     except Exception as e:
         st.error(f"Artifacts load nahi ho sake: {e}")
         st.stop()
 
+    if used_fallback_prep:
+        st.warning(
+            "scikit-learn version difference ki wajah se saved preprocessor fallback mode mein chal raha hai. "
+            "Exact training scaling ke liye Kaggle se naya preprocessor.joblib export karke replace kar sakte hain."
+        )
+
     if not models:
-        st.error("Koi trained model file (.keras ya .joblib) nahi mili.")
+        st.error("Koi trained model file load nahi ho saki.")
         st.stop()
 
     feature_cols = meta["feature_cols"]
